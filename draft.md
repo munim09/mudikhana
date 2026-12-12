@@ -38,22 +38,215 @@ A marketplace where **Owners** run local shops, **Consumers** order from them (i
 
 ## 2. Database Design (PostgreSQL)
 
-### Entity overview
+### ERD
 ```mermaid
 erDiagram
-  USERS ||--o{ ADDRESSES : has
-  USERS ||--o{ SHOPS : owns
-  SHOPS ||--o{ ITEMS : sells
-  USERS ||--o{ CARTS : has
-  CARTS ||--o{ CART_ITEMS : contains
-  SHOPS ||--o{ ORDERS : receives
-  USERS ||--o{ ORDERS : places
-  ORDERS ||--o{ ORDER_ITEMS : contains
-  ORDERS ||--o{ ORDER_STATUS_HISTORY : logs
-  ORDERS ||--o| DELIVERIES : fulfilled_by
-  CONVERSATIONS ||--o{ MESSAGES : contains
-  USERS ||--o{ WISHLIST_ITEMS : saves
-  ITEMS ||--o{ WISHLIST_ITEMS : in
+    USERS ||--o{ OTP_CODES : requests
+    USERS ||--o{ ADDRESSES : has
+    USERS ||--o{ SHOPS : owns
+    SHOPS ||--o{ ITEMS : sells
+    CATEGORIES ||--o{ ITEMS : groups
+    UNITS ||--o{ ITEMS : measures
+    USERS ||--o{ CARTS : has
+    SHOPS ||--o{ CARTS : receives
+    CARTS ||--o{ CART_ITEMS : contains
+    ITEMS |o--o{ CART_ITEMS : references
+    USERS ||--o{ ORDERS : places
+    SHOPS ||--o{ ORDERS : receives
+    ORDERS ||--|{ ORDER_ITEMS : contains
+    ITEMS |o--o{ ORDER_ITEMS : references
+    ORDERS ||--o{ ORDER_STATUS_HISTORY : logs
+    ORDERS ||--o| DELIVERIES : "fulfilled by"
+    SHOPS ||--o{ CONVERSATIONS : has
+    USERS ||--o{ CONVERSATIONS : starts
+    ORDERS |o--o{ CONVERSATIONS : about
+    CONVERSATIONS ||--o{ MESSAGES : contains
+    USERS ||--o{ MESSAGES : sends
+    USERS ||--o{ WISHLIST_ITEMS : saves
+    ITEMS ||--o{ WISHLIST_ITEMS : "saved as"
+    USERS ||--o{ NOTIFICATIONS : receives
+    USERS ||--o{ AUDIT_LOGS : performs
+
+    USERS {
+        uuid id PK
+        varchar full_name
+        varchar email UK "nullable"
+        varchar phone UK "nullable"
+        varchar password_hash "nullable"
+        enum role "consumer owner admin"
+        enum status "pending_verification active suspended"
+        timestamptz email_verified_at
+        timestamptz phone_verified_at
+        timestamptz created_at
+    }
+    OTP_CODES {
+        uuid id PK
+        uuid user_id FK "nullable"
+        varchar target "phone or email"
+        enum channel "sms email"
+        enum purpose "register login reset_password"
+        varchar code_hash
+        int attempts
+        timestamptz expires_at
+        timestamptz consumed_at
+    }
+    ADDRESSES {
+        uuid id PK
+        uuid user_id FK
+        varchar label
+        varchar line1
+        varchar area
+        varchar city
+        varchar district
+        varchar postcode
+        geography location "lat lng point"
+        bool is_default
+    }
+    SHOPS {
+        uuid id PK
+        uuid owner_id FK
+        varchar name
+        varchar slug UK
+        varchar phone
+        varchar area
+        varchar city
+        varchar district
+        geography location
+        bool offers_pickup
+        bool offers_delivery
+        numeric delivery_radius_km
+        numeric delivery_fee
+        numeric min_order_amount
+        jsonb opening_hours
+        enum status "pending_approval active suspended"
+    }
+    CATEGORIES {
+        uuid id PK
+        uuid parent_id FK "nullable"
+        varchar name
+    }
+    UNITS {
+        uuid id PK
+        varchar name "kg g litre piece dozen"
+    }
+    ITEMS {
+        uuid id PK
+        uuid shop_id FK
+        uuid category_id FK
+        uuid unit_id FK
+        varchar name
+        text description
+        numeric unit_size
+        numeric price
+        numeric stock_qty "nullable"
+        bool is_available
+        varchar image_url
+        timestamptz deleted_at "soft delete"
+    }
+    CARTS {
+        uuid id PK
+        uuid consumer_id FK
+        uuid shop_id FK
+    }
+    CART_ITEMS {
+        uuid id PK
+        uuid cart_id FK
+        uuid item_id FK "null means custom item"
+        varchar custom_name "nullable"
+        varchar custom_unit "nullable"
+        numeric quantity
+        text note
+    }
+    ORDERS {
+        uuid id PK
+        varchar order_no UK
+        uuid consumer_id FK
+        uuid shop_id FK
+        enum status
+        enum fulfillment_type "pickup delivery"
+        jsonb delivery_address "snapshot"
+        text consumer_note
+        numeric subtotal
+        numeric delivery_fee
+        numeric total
+        int revision
+        timestamptz finalized_at
+        timestamptz agreed_at
+        timestamptz completed_at
+        timestamptz cancelled_at
+    }
+    ORDER_ITEMS {
+        uuid id PK
+        uuid order_id FK
+        uuid item_id FK "null means custom item"
+        bool is_custom
+        varchar name "snapshot"
+        varchar unit "snapshot"
+        numeric requested_qty
+        numeric final_qty
+        numeric unit_price "null until owner prices"
+        numeric line_total
+        enum line_status "pending confirmed unavailable substituted"
+        enum added_by "consumer owner"
+        text owner_note
+    }
+    ORDER_STATUS_HISTORY {
+        uuid id PK
+        uuid order_id FK
+        varchar from_status
+        varchar to_status
+        uuid changed_by FK
+        text note
+        timestamptz created_at
+    }
+    DELIVERIES {
+        uuid order_id PK
+        enum type "pickup delivery"
+        timestamptz scheduled_at
+        varchar rider_name
+        varchar rider_phone
+        enum status "pending ready out_for_delivery delivered picked_up failed"
+        timestamptz delivered_at
+    }
+    CONVERSATIONS {
+        uuid id PK
+        uuid shop_id FK
+        uuid consumer_id FK
+        uuid order_id FK "null means general shop query"
+    }
+    MESSAGES {
+        uuid id PK
+        uuid conversation_id FK
+        uuid sender_id FK
+        text body
+        varchar attachment_url
+        timestamptz read_at
+        timestamptz created_at
+    }
+    WISHLIST_ITEMS {
+        uuid id PK
+        uuid consumer_id FK
+        uuid item_id FK
+        timestamptz created_at
+    }
+    NOTIFICATIONS {
+        uuid id PK
+        uuid user_id FK
+        varchar type
+        varchar title
+        text body
+        jsonb data
+        timestamptz read_at
+    }
+    AUDIT_LOGS {
+        uuid id PK
+        uuid actor_id FK
+        varchar action
+        varchar entity_type
+        uuid entity_id
+        jsonb meta
+        timestamptz created_at
+    }
 ```
 
 ### Tables
@@ -161,22 +354,24 @@ order_id PK/FK, type (pickup/delivery), scheduled_at, rider_name, rider_phone, s
 
 ```mermaid
 stateDiagram-v2
-  [*] --> REQUESTED: consumer submits cart (listed + custom items)
-  REQUESTED --> UNDER_REVIEW: owner opens / starts editing
-  UNDER_REVIEW --> FINALIZED: owner sets prices, qty, availability, fee → "Submit final order"
-  FINALIZED --> AGREED: consumer agrees
-  FINALIZED --> UNDER_REVIEW: consumer requests changes (comment / add item) → revision+1
-  FINALIZED --> CANCELLED: consumer rejects
-  REQUESTED --> CANCELLED: consumer or owner cancels
-  UNDER_REVIEW --> CANCELLED
-  AGREED --> PREPARING: owner starts packing
-  PREPARING --> READY_FOR_PICKUP: pickup
-  PREPARING --> OUT_FOR_DELIVERY: home delivery
-  READY_FOR_PICKUP --> COMPLETED: picked up / paid
-  OUT_FOR_DELIVERY --> COMPLETED: delivered / paid
-  COMPLETED --> [*]
-  CANCELLED --> [*]
+    [*] --> REQUESTED : Consumer places order
+    REQUESTED --> UNDER_REVIEW : Owner opens order
+    REQUESTED --> CANCELLED : Consumer or owner cancels
+    UNDER_REVIEW --> FINALIZED : Owner submits final order
+    UNDER_REVIEW --> CANCELLED : Owner cancels
+    FINALIZED --> AGREED : Consumer agrees
+    FINALIZED --> UNDER_REVIEW : Consumer requests change
+    FINALIZED --> CANCELLED : Consumer rejects
+    AGREED --> PREPARING : Owner starts packing
+    PREPARING --> READY_FOR_PICKUP : Pickup order
+    PREPARING --> OUT_FOR_DELIVERY : Home delivery
+    READY_FOR_PICKUP --> COMPLETED : Picked up and paid
+    OUT_FOR_DELIVERY --> COMPLETED : Delivered and paid
+    COMPLETED --> [*]
+    CANCELLED --> [*]
 ```
+
+Each "Consumer requests change" increments `orders.revision`.
 
 Rules:
 - Comments are allowed in every non-terminal state.
@@ -187,6 +382,41 @@ Rules:
 - Enforce transitions in one backend service (`OrderStateMachine`) — never trust the client.
 
 ### End-to-end flow
+```mermaid
+flowchart TD
+    A["Register with mobile or email"] --> B["Verify OTP"]
+    B --> C{"Role"}
+
+    C -->|Owner| D["Create shop"]
+    D --> E["Admin approves shop"]
+    E --> F["Add, update, remove items"]
+    F -.->|"Shop becomes searchable"| H
+
+    C -->|Consumer| G["Add address with map pin"]
+    G --> H["Search shops by location or address"]
+    H --> I["Open shop page"]
+    I --> W["Save item to wishlist"]
+    I --> J["Add listed items to cart"]
+    I --> K["Add custom item: name, unit, quantity"]
+    J --> L["Place order with note, pickup or delivery"]
+    K --> L
+
+    L --> M["Order appears in owner order list"]
+    M --> N["Owner and consumer comment on order"]
+    N --> O["Owner prices custom items, sets qty and fee"]
+    O --> P["Owner submits final order"]
+    P --> Q{"Consumer decision"}
+    Q -->|Request change| N
+    Q -->|Reject| X["Order cancelled"]
+    Q -->|Agree| R["Owner prepares order"]
+    R --> S{"Fulfilment type"}
+    S -->|Pickup| T["Ready for pickup"]
+    S -->|Delivery| U["Out for delivery"]
+    T --> V["Order completed"]
+    U --> V
+```
+
+Steps in text:
 1. **Register** (mobile or email) → OTP → choose role (consumer/owner) → add address (map pin).
 2. **Owner** creates shop → admin approves → owner adds/updates/removes items.
 3. **Consumer** home page → search by location/address/item → open shop → add listed items to cart **or** type a custom item (name, unit, qty) → add note → place order (choose pickup/delivery).
