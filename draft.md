@@ -80,6 +80,10 @@ erDiagram
     ITEMS |o--o{ ORDER_ITEMS : references
     ORDER_ITEMS |o--o{ ORDER_ITEMS : "substituted by"
     ORDERS ||--o{ ORDER_REVISIONS : snapshots
+    ORDER_REVISIONS ||--|{ ORDER_REVISION_ITEMS : contains
+    ORDER_ITEMS |o--o{ ORDER_REVISION_ITEMS : "copied to"
+    ITEMS |o--o{ ORDER_REVISION_ITEMS : references
+    ORDER_REVISION_ITEMS |o--o{ ORDER_REVISION_ITEMS : "substituted by"
     ORDERS ||--o{ ORDER_STATUS_HISTORY : logs
     USERS |o--o{ ORDER_STATUS_HISTORY : changes
     ORDERS ||--o| DELIVERIES : "fulfilled by"
@@ -241,8 +245,30 @@ erDiagram
         uuid id PK
         uuid order_id FK
         int revision
-        jsonb snapshot "lines fees totals fulfillment"
+        enum fulfillment_type "pickup delivery"
+        jsonb delivery_address "snapshot nullable"
+        numeric subtotal
+        numeric delivery_fee
+        numeric discount
+        numeric total
         timestamptz created_at
+    }
+    ORDER_REVISION_ITEMS {
+        uuid id PK
+        uuid revision_id FK
+        uuid order_item_id FK "nullable live line it was copied from"
+        uuid item_id FK "null means custom item"
+        uuid substitute_for_id FK "nullable line in same revision"
+        bool is_custom
+        varchar name "snapshot"
+        varchar unit "snapshot"
+        numeric requested_qty
+        numeric final_qty
+        numeric unit_price
+        numeric line_total
+        enum line_status "confirmed unavailable substituted"
+        enum added_by "consumer owner"
+        text owner_note
     }
     ORDER_STATUS_HISTORY {
         uuid id PK
@@ -362,7 +388,14 @@ erDiagram
 - Substitution: owner marks the original line `substituted` and adds a new line (`added_by = owner`) with `substitute_for_id` pointing at the original.
 - `unavailable` lines are excluded from totals.
 
-**order_revisions** — `UNIQUE(order_id, revision)`. Written on every finalize: full copy of lines, fees, totals and fulfillment type. This is the exact bill the consumer agrees to (proof for disputes).
+**order_revisions** — `UNIQUE(order_id, revision)`. Header of one finalized bill: fulfilment type, delivery address and totals as they were at finalize. Its lines are in `order_revision_items`. Revision `orders.agreed_revision` is the exact bill the consumer agreed to (proof for disputes).
+
+**order_revision_items** — line-by-line snapshot of `order_items` for one revision.
+- Written in the **same transaction** as the finalize that creates the `order_revisions` row: one row per `order_items` line at that moment, copying every billing column (`unavailable` and `substituted` lines included, so the bill shows what was dropped or replaced).
+- **Insert-only**: never updated or deleted (no `updated_at`). Later edits during a request-change go to `order_items` and produce the next revision.
+- `order_item_id` links back to the live line (`ON DELETE SET NULL`, because lines removed during a later review are deleted from `order_items`). `UNIQUE(revision_id, order_item_id)`. Comparing two revisions by `order_item_id` gives the "what changed" view on the final bill.
+- `substitute_for_id` points at another row of the **same revision** (not at `order_items`), so a snapshot is self-contained.
+- `line_status` has no `pending`: finalize only succeeds once every line is resolved.
 
 **order_status_history** — every transition; `changed_by` null when done by a scheduled job. Drives the order timeline UI.
 
@@ -431,10 +464,10 @@ stateDiagram-v2
   - every custom line priced or marked `unavailable`; every listed line `confirmed`, `unavailable` or `substituted`;
   - at least one billable line; `subtotal ≥ shop.min_order_amount`;
   - request `version` = current `orders.version`.
-  - Effects: `revision += 1`, write `order_revisions`, set `finalized_at`.
+  - Effects: `revision += 1`, write `order_revisions` + one `order_revision_items` row per line (same transaction), set `finalized_at`.
 - **Agree** (FINALIZED → AGREED) requires request `revision` = current `orders.revision`. Effects: `agreed_revision`, `agreed_at`, decrement tracked stock, create `deliveries` row.
 - **Request change / reopen** (FINALIZED → UNDER_REVIEW): consumer must give a reason (posted as a message); owner may also reopen to fix a mistake.
-- **After AGREED** order lines are locked; only status, delivery details and payment change.
+- **After AGREED** order lines are locked; only status, delivery details and payment change. `order_items` then equals the `order_revision_items` of `agreed_revision`.
 - **Cancel** always stores `cancelled_by` and `cancel_reason`. Cancelling after AGREED requires a reason and restores tracked stock.
 - **Complete** requires `payment_status = paid` (owner confirms cash received).
 - Every transition writes `order_status_history`, sends a notification, and pushes a WebSocket event.
@@ -494,8 +527,8 @@ Steps in text:
 2. **Owner:** "Open a shop" adds the owner role → create shop → admin approves → owner adds/updates/removes items.
 3. **Consumer** home page → search by location/address/item → open shop → add listed items to cart **or** type a custom item (name, unit, qty) → add note → place order (choose pickup/delivery; delivery only if inside the shop's radius). The cart is cleared.
 4. Owner sees it in **Order list** (tabs: New = REQUESTED, In review = UNDER_REVIEW, Awaiting agreement = FINALIZED, Active = AGREED / PREPARING / READY_FOR_PICKUP / OUT_FOR_DELIVERY / DELIVERY_FAILED, Completed, Cancelled) and clicks **Start review**.
-5. Both chat on the order; consumer may still edit items; owner edits lines, prices custom items, substitutes, sets delivery fee → **Submit final order** (new revision).
-6. Consumer reviews the final bill → **Agree** (or request change / reject). No answer in 48 h cancels the order.
+5. Both chat on the order; consumer may still edit items; owner edits lines, prices custom items, substitutes, sets delivery fee → **Submit final order** (new revision: the bill and every line are snapshotted into `order_revisions` / `order_revision_items`).
+6. Consumer reviews the final bill (with changes since the previous revision highlighted) → **Agree** (or request change / reject). No answer in 48 h cancels the order.
 7. Owner prepares → Ready for pickup or Out for delivery (retry if delivery fails) → marks paid → Completed. Owner can cancel with a reason if it cannot be fulfilled.
 8. Consumer can save items or shops to **Wishlist** and **re-order** a past order (copies its lines into the cart).
 9. Anyone can **report** a shop, user, order, item or message; admins resolve reports.
@@ -505,7 +538,7 @@ Steps in text:
 ## 4. Screens per role
 
 - **Public:** Home (nearby shops, categories, search bar), Search results (map + list, "delivers to me" filter), Shop page, Login, Register, OTP verify, Forgot password.
-- **Consumer:** Cart (per shop, with "Add custom item" form), Checkout, My orders, Order detail (timeline + chat + edit items while allowed + final bill with Agree / Request change / Reject), Wishlist, Addresses, Notifications, Profile, "Open a shop".
+- **Consumer:** Cart (per shop, with "Add custom item" form), Checkout, My orders, Order detail (timeline + chat + edit items while allowed + final bill with Agree / Request change / Reject + revision history), Wishlist, Addresses, Notifications, Profile, "Open a shop".
 - **Owner:** Dashboard, My shop (profile, hours, open/closed, delivery settings), Items (add/edit/remove, toggle availability, stock), Order list (tabs above), Order detail (Start review, editable lines, price custom items, substitute, Submit final order, status buttons, mark paid, cancel with reason), Messages.
 - **Admin:** Users (suspend/verify), Shop approvals, Categories/units, Orders overview, Reports (complaints queue), Audit log.
 
@@ -534,6 +567,7 @@ GET/POST/DELETE /wishlist                      (body: item_id OR shop_id)
 # Orders — consumer
 POST /orders                       GET /orders     GET /orders/:id
 POST/PATCH/DELETE /orders/:id/items            (REQUESTED / UNDER_REVIEW only; returns new version)
+GET  /orders/:id/revisions         GET /orders/:id/revisions/:revision   (bill + lines snapshot)
 POST /orders/:id/agree             (body: revision)
 POST /orders/:id/request-change    (body: reason)
 POST /orders/:id/cancel            (body: reason)
@@ -541,6 +575,7 @@ POST /orders/:id/reorder           (copies lines into cart)
 
 # Orders — owner
 GET  /owner/orders?status=         GET /owner/orders/:id
+GET  /owner/orders/:id/revisions   GET /owner/orders/:id/revisions/:revision
 POST /owner/orders/:id/start-review
 PATCH /owner/orders/:id/items      (UNDER_REVIEW only; returns new version)
 POST /owner/orders/:id/finalize    (body: version)
@@ -567,7 +602,7 @@ Transition endpoints return `409 Conflict` when the order's state, `version` or 
 2. **Shop & items:** owner shop CRUD, item CRUD, image upload, admin shop approval.
 3. **Discovery:** home page, location/address/item search (PostGIS).
 4. **Cart & orders:** cart with custom items, order placement, state machine, owner order list.
-5. **Negotiation:** comments/chat, owner finalize (version check), revisions, consumer agree/request change (revision check), notifications, timeout job.
+5. **Negotiation:** comments/chat, owner finalize (version check), revisions with line snapshots, consumer agree/request change (revision check), notifications, timeout job.
 6. **Fulfilment:** pickup/delivery tracking, delivery failure/retry, payment marking, completion, stock updates.
 7. **Extras:** wishlist, re-order, reports, admin audit/analytics; later online payments, ratings/reviews, mobile app.
 
@@ -577,6 +612,7 @@ Transition endpoints return `409 Conflict` when the order's state, `version` or 
   - every allowed and forbidden transition;
   - finalize blocked while a custom item is unpriced, below min order, or with a stale `version`;
   - agree blocked with a stale `revision`;
+  - finalize writes one `order_revision_items` row per line (incl. unavailable/substituted, substitution links inside the revision); a later request-change + edit leaves earlier revision rows unchanged;
   - complete blocked while unpaid;
   - stock decremented on agree and restored on cancel after agree.
 - Timeout job tests: REQUESTED and FINALIZED orders auto-cancel after their deadline.

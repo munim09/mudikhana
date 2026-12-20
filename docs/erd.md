@@ -31,6 +31,10 @@ erDiagram
     ITEMS |o--o{ ORDER_ITEMS : references
     ORDER_ITEMS |o--o{ ORDER_ITEMS : "substituted by"
     ORDERS ||--o{ ORDER_REVISIONS : snapshots
+    ORDER_REVISIONS ||--|{ ORDER_REVISION_ITEMS : contains
+    ORDER_ITEMS |o--o{ ORDER_REVISION_ITEMS : "copied to"
+    ITEMS |o--o{ ORDER_REVISION_ITEMS : references
+    ORDER_REVISION_ITEMS |o--o{ ORDER_REVISION_ITEMS : "substituted by"
     ORDERS ||--o{ ORDER_STATUS_HISTORY : logs
     USERS |o--o{ ORDER_STATUS_HISTORY : changes
     ORDERS ||--o| DELIVERIES : "fulfilled by"
@@ -192,8 +196,30 @@ erDiagram
         uuid id PK
         uuid order_id FK
         int revision
-        jsonb snapshot "lines fees totals fulfillment"
+        enum fulfillment_type "pickup delivery"
+        jsonb delivery_address "snapshot nullable"
+        numeric subtotal
+        numeric delivery_fee
+        numeric discount
+        numeric total
         timestamptz created_at
+    }
+    ORDER_REVISION_ITEMS {
+        uuid id PK
+        uuid revision_id FK
+        uuid order_item_id FK "nullable live line it was copied from"
+        uuid item_id FK "null means custom item"
+        uuid substitute_for_id FK "nullable line in same revision"
+        bool is_custom
+        varchar name "snapshot"
+        varchar unit "snapshot"
+        numeric requested_qty
+        numeric final_qty
+        numeric unit_price
+        numeric line_total
+        enum line_status "confirmed unavailable substituted"
+        enum added_by "consumer owner"
+        text owner_note
     }
     ORDER_STATUS_HISTORY {
         uuid id PK
