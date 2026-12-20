@@ -11,7 +11,7 @@ The tech stack in `draft.md` is still open (NestJS **or** Django backend; Next.j
 ## Editing `draft.md`
 
 - The ERD (mermaid `erDiagram`) lists every column; the "Table notes" section holds constraints and behaviour for the same tables. Keep them in sync: a column added or renamed in one must change in the other.
-- The order workflow appears in several places that must change together: the `stateDiagram-v2`, the Rules and Timeouts lists, the end-to-end `flowchart`, the numbered "Steps in text" (including the owner order-list tab mapping), the API outline, and the §7 test list.
+- The order workflow appears in several places that must change together: the `stateDiagram-v2`, the Rules and Timeouts lists, the end-to-end `flowchart`, the numbered "Steps in text" (including the owner order-list tab mapping), the API outline, the §7 test list, and the step-wise data walkthrough in `docs/workflow-data.md`.
 - Mermaid labels with spaces or punctuation must be quoted (`A["..."]`, `-->|"..."|`) or GitHub rendering breaks.
 
 ## Core domain concept (cuts across many sections)
